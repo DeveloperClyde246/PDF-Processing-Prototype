@@ -4,6 +4,8 @@ import pymupdf
 import ollama
 from IPython.display import display, Image
 
+#just testing
+
 MODEL = "qwen3-vl:4b-instruct"
 DPI = 120  # Increase for small text; higher resolution can be slower.
 prompt = """Find the blank answer areas or selectable options corresponding to these JSON keys and values.
