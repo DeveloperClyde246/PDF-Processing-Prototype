@@ -4,15 +4,18 @@ import re
 
 
 def refine_placement(page, placement):
+    """Match a model-suggested row to a selectable label and drawn PDF field."""
     key = placement['key'].strip()
     label_text = placement.get('option_label', key).strip()
     labels = page.search_for(label_text)
     if not labels:
         return None, f"{key}: label not found in selectable PDF text; skipped."
     box = placement['box']
+    # Convert the model's normalized row midpoint into page coordinates.
     row_y = (box[1] + box[3]) * page.rect.height / 2000 + page.rect.y0
     if placement['type'] == 'option':
         groups = page.search_for(key)
+        # Options can appear below the group label or on the same line.
         pairs = [(group, option) for group in groups for option in labels
                  if (-3 <= option.y0 - group.y1 <= 45 or
                      (abs((option.y0 + option.y1 - group.y0 - group.y1) / 2) <= 6
@@ -27,6 +30,7 @@ def refine_placement(page, placement):
             return None, f"{key}: model row and matching label are too far apart; skipped."
 
     if placement['type'] in ('checkbox', 'option'):
+        # This heuristic expects a small drawn checkbox immediately left of its label.
         boxes = []
         for drawing in page.get_drawings():
             for item in drawing['items']:
@@ -61,6 +65,7 @@ def refine_placement(page, placement):
     if not candidates:
         return None, f"{key}: no drawn answer rectangle found beside the label; skipped."
 
+    # Adjacent similarly sized rectangles represent one character per box.
     first = candidates[0]
     cells = [first]
     for candidate in candidates[1:]:
@@ -106,6 +111,7 @@ def refine_date_cells(page, placement, value):
 
 
 def draw_answer(page, placement, value):
+    """Draw an answer at the refined position; return a warning when it cannot fit."""
     key = placement['key']
     if placement['type'] == 'option' or placement['type'] == 'checkbox':
         r = pymupdf.Rect(placement['rect'])

@@ -1,3 +1,4 @@
+"""Generate the starter Colab notebook; changes to the notebook are not merged."""
 import json
 from pathlib import Path
 
@@ -97,6 +98,7 @@ print('Placement JSON:')
 display(JSON(report, expanded=True))
 ''')
 
+# Regenerating overwrites the notebook, including any manual edits to its cells.
 notebook = {'cells': cells, 'metadata': {'colab': {'name': 'PDF Filling Prototype'}, 'kernelspec': {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'}, 'accelerator': 'GPU'}, 'nbformat': 4, 'nbformat_minor': 5}
 path = Path(__file__).with_name('pdf_filling_colab.ipynb')
 path.write_text(json.dumps(notebook, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
