@@ -1,0 +1,3 @@
+Tool approach: pdf_tools.py provides general actions—inspect a page, write text at coordinates, and mark a checkbox. Qwen decides where to use those actions for each PDF.
+
+this is not proven to work reliably yet. Qwen can still choose the wrong coordinates, and the current tools have limitations—for example, the text tool doesn’t yet handle one character per box. If the tools themselves lack a needed capability, we’d still have to extend them.
