@@ -73,8 +73,9 @@ with pymupdf.open(stream=pdf_bytes, filetype='pdf') as doc:
     for p in placements:
         page = doc[p['page']-1]
         result = None
-        # Override a text classification only when PDF geometry confirms the option.
-        if p['type'] == 'text' and isinstance(answers[p['key']], str):
+        # A group may be classified as text or checkbox; require PDF geometry
+        # to confirm its group label, selected option, and checkbox.
+        if p['type'] in ('text', 'checkbox') and isinstance(answers[p['key']], str):
             option = dict(p, type='option', option_label=answers[p['key']].strip())
             result, _ = refine_placement(page, option)
         if result is None:
