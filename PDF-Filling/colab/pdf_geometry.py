@@ -2,9 +2,8 @@
 import pymupdf
 import re
 
-
+"""Match a model-suggested row to a selectable label and drawn PDF field."""
 def refine_placement(page, placement):
-    """Match a model-suggested row to a selectable label and drawn PDF field."""
     key = placement['key'].strip()
     label_text = placement.get('option_label', key).strip()
     labels = page.search_for(label_text)
@@ -81,10 +80,10 @@ def refine_placement(page, placement):
     refined['rect'] = list(first if len(cells) == 1 else first | cells[-1])
     refined['cells'] = [list(r) for r in cells] if len(cells) >= 3 else []
     return refined, None
+    
 
-
+"""Use eight individual boxes only for a DD/MM/YYYY value and matching geometry."""
 def refine_date_cells(page, placement, value):
-    """Use eight individual boxes only for a DD/MM/YYYY value and matching geometry."""
     if placement['type'] != 'text' or not re.fullmatch(r'\d{2}/\d{2}/\d{4}', str(value)):
         return placement
     field = pymupdf.Rect(placement['rect'])
@@ -110,8 +109,8 @@ def refine_date_cells(page, placement, value):
     return result
 
 
+"""Draw an answer at the refined position; return a warning when it cannot fit."""
 def draw_answer(page, placement, value):
-    """Draw an answer at the refined position; return a warning when it cannot fit."""
     key = placement['key']
     if placement['type'] == 'option' or placement['type'] == 'checkbox':
         r = pymupdf.Rect(placement['rect'])
