@@ -1,5 +1,6 @@
 """Refine model-suggested rows using selectable labels and PDF rectangle geometry."""
 import pymupdf
+import re
 
 
 def refine_placement(page, placement):
@@ -13,7 +14,9 @@ def refine_placement(page, placement):
     if placement['type'] == 'option':
         groups = page.search_for(key)
         pairs = [(group, option) for group in groups for option in labels
-                 if -3 <= option.y0 - group.y1 <= 45]
+                 if (-3 <= option.y0 - group.y1 <= 45 or
+                     (abs((option.y0 + option.y1 - group.y0 - group.y1) / 2) <= 6
+                      and option.x0 > group.x1))]
         if not pairs:
             return None, f"{key}: selected option not found near its group label; skipped."
         group, label = min(pairs, key=lambda pair: (abs((pair[0].y0 + pair[0].y1) / 2 - row_y),
@@ -75,6 +78,33 @@ def refine_placement(page, placement):
     return refined, None
 
 
+def refine_date_cells(page, placement, value):
+    """Use eight individual boxes only for a DD/MM/YYYY value and matching geometry."""
+    if placement['type'] != 'text' or not re.fullmatch(r'\d{2}/\d{2}/\d{4}', str(value)):
+        return placement
+    field = pymupdf.Rect(placement['rect'])
+    unique = {}
+    for drawing in page.get_drawings():
+        for item in drawing['items']:
+            if item[0] != 're':
+                continue
+            r = pymupdf.Rect(item[1])
+            if (field.x0 - 1 <= r.x0 <= field.x0 + 160 and 5 <= r.width <= 18 and
+                abs(r.y0 - field.y0) <= 2 and abs(r.height - field.height) <= 2):
+                unique[tuple(round(v, 1) for v in r)] = r
+    cells = sorted(unique.values(), key=lambda r: r.x0)[:8]
+    if len(cells) != 8:
+        return placement
+    gaps = [cells[i + 1].x0 - cells[i].x1 for i in range(7)]
+    if not all(abs(gaps[i]) <= 2 for i in (0, 2, 4, 5, 6)) or not all(2 < gaps[i] < 25 for i in (1, 3)):
+        return placement
+    result = dict(placement)
+    result['rect'] = list(cells[0] | cells[-1])
+    result['cells'] = [list(r) for r in cells]
+    result['date_digits'] = True
+    return result
+
+
 def draw_answer(page, placement, value):
     key = placement['key']
     if placement['type'] == 'option' or placement['type'] == 'checkbox':
@@ -84,6 +114,8 @@ def draw_answer(page, placement, value):
             page.draw_line(r.tr, r.bl, width=1)
         return None
     text = str(value)
+    if placement.get('date_digits'):
+        text = text.replace('/', '')
     if placement['cells']:
         cells = placement['cells']
         if len(text) > len(cells):
@@ -95,8 +127,8 @@ def draw_answer(page, placement, value):
             page.insert_text((r.x0 + (r.width-width)/2, r.y0 + r.height*0.73), character, fontsize=size, fontname='helv')
         return None
     r = pymupdf.Rect(placement['rect'])
-    r = pymupdf.Rect(r.x0+2, r.y0+1, r.x1-2, r.y1-1)
     for size in (10, 9, 8, 7, 6):
-        if page.insert_textbox(r, text, fontsize=size, fontname='helv') >= 0:
+        if pymupdf.get_text_length(text, fontname='helv', fontsize=size) <= r.width - 4 and size <= r.height * 0.8:
+            page.insert_text((r.x0 + 2, r.y0 + (r.height + size * 0.7) / 2), text, fontsize=size, fontname='helv')
             return None
     return f"{key}: answer did not fit in the field; skipped."

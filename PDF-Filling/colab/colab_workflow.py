@@ -115,7 +115,7 @@ with pymupdf.open(stream=pdf_bytes, filetype='pdf') as doc:
         else:
             warning = None
         if result:
-            refined.append(result)
+            refined.append(refine_date_cells(page, result, spec['value']))
         else:
             warnings.append(warning)
 found = {p['key'] for p in refined}
