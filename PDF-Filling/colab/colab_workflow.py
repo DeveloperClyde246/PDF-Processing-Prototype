@@ -71,13 +71,23 @@ subprocess.run(['ollama', 'ps'], check=True)
 refined = []
 with pymupdf.open(stream=pdf_bytes, filetype='pdf') as doc:
     for p in placements:
-        result, warning = refine_placement(doc[p['page']-1], p)
+        page = doc[p['page']-1]
+        result = None
+        # Override a text classification only when PDF geometry confirms the option.
+        if p['type'] == 'text' and isinstance(answers[p['key']], str):
+            option = dict(p, type='option', option_label=answers[p['key']].strip())
+            result, _ = refine_placement(page, option)
+        if result is None:
+            result, warning = refine_placement(page, p)
+        else:
+            warning = None
         if result:
             refined.append(result)
         else:
             warnings.append(warning)
 found = {p['key'] for p in refined}
-report = {'placements': refined, 'not_found': [k for k in answers if k not in found], 'warnings': warnings}
+report = {'placements': refined, 'model_suggestions': placements,
+          'not_found': [k for k in answers if k not in found], 'warnings': warnings}
 print(json.dumps(report, indent=2, ensure_ascii=False))
 
 with pymupdf.open(stream=pdf_bytes, filetype='pdf') as preview:
