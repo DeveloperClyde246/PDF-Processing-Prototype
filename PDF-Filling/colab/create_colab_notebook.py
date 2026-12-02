@@ -78,9 +78,9 @@ markdown('''## Analyze and fill
 The printed Ollama processor listing shows whether the model was loaded on the GPU. Red boxes show geometry-refined placements. The model's box is normalized from 0–1000; refined rectangles use PDF points. Both use a top-left origin. Review each placement: the model and geometry matching can be wrong. Fields without matching selectable labels and drawn rectangles are skipped.
 ''')
 code('''from pathlib import Path
-geometry_path = REPO_DIR / 'PDF-Filling' / 'pdf_geometry.py'
+geometry_path = REPO_DIR / 'PDF-Filling' / 'colab' / 'pdf_geometry.py'
 exec(compile(geometry_path.read_text(encoding='utf-8'), str(geometry_path), 'exec'))
-workflow_path = REPO_DIR / 'PDF-Filling' / 'colab_workflow.py'
+workflow_path = REPO_DIR / 'PDF-Filling' / 'colab' / 'colab_workflow.py'
 exec(compile(workflow_path.read_text(encoding='utf-8'), str(workflow_path), 'exec'))
 ''')
 markdown('''## View results
