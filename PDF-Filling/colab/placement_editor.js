@@ -1,5 +1,5 @@
 // Colab waits for the approved mapping returned by this editor.
-async function editPlacements(pages, suggestions, initial, keys) {
+async function editPlacements(mount, pages, suggestions, initial, keys) {
     const fields = initial.map(field => ({...field, box: [...field.box]}));
     const root = document.createElement('div');
     root.innerHTML = `
@@ -21,7 +21,7 @@ async function editPlacements(pages, suggestions, initial, keys) {
             <image width="1000" height="1000" preserveAspectRatio="none"></image>
             <g></g>
         </svg>`;
-    document.body.append(root);
+    mount.replaceChildren(root);
     const control = name => root.querySelector(`[data-role="${name}"]`);
     const pageMenu = control('page');
     const placementMenu = control('placement');
