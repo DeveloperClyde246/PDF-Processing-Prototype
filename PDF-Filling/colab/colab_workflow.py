@@ -1,13 +1,13 @@
-"""Analyze uploaded PDF pages with Ollama, refine placements, and fill a copy.
+"""Analyze uploaded PDF pages with Ollama, refine placements, for interactive review.
 
 The Colab notebook supplies `answers`, `pdf_bytes`, and the geometry helpers.
 """
 
 import json
+import subprocess
 import time
 import pymupdf
 import ollama
-from IPython.display import display, Image
 
 MODEL = "qwen3-vl:4b-instruct"
 DPI = 120  # Increase for small text; higher resolution can be slower.
@@ -54,6 +54,7 @@ def normalize_answers(raw):
             raise ValueError(f'{key}: answer must be a scalar or a typed dictionary.')
     return normalized
 
+analysis_input = approved_placements = report = None
 answer_specs = normalize_answers(answers)
 
 """ 
@@ -150,34 +151,94 @@ with pymupdf.open(stream=pdf_bytes, filetype='pdf') as doc:
             refined.append(refine_date_cells(page, result, spec['value']))
         else:
             warnings.append(warning)
-found = {p['key'] for p in refined}
-report = {'placements': refined, 'model_suggestions': placements,
-          'not_found': [k for k in answers if k not in found], 'warnings': warnings}
-print(json.dumps(report, indent=2, ensure_ascii=False))
+analysis_input = (pdf_bytes, answer_specs)
+print(f'{len(placements)} Qwen suggestions, {len(refined)} refined placements.')
 
-"""
-Draw red outlines on a separate document so they do not appear in the filled PDF.
-"""
-with pymupdf.open(stream=pdf_bytes, filetype='pdf') as preview:
-    for i, page in enumerate(preview):
-        for p in refined:
-            if p['page'] == i+1:
-                r = pymupdf.Rect(p['rect'])
-                page.draw_rect(r, color=(1, 0, 0), width=1)
-                page.insert_text((r.x0, max(8, r.y0-2)), p['key'], fontsize=7, color=(1, 0, 0))
-        display(Image(data=page.get_pixmap(dpi=100, alpha=False).tobytes('png')))
 
-""" 
-Open the original again and write only the validated answer placements.
-"""
-with pymupdf.open(stream=pdf_bytes, filetype='pdf') as output:
-    for p in refined:
-        page = output[p['page']-1]
-        warning = draw_answer(page, p, answer_specs[p['key']]['value'])
-        if warning:
-            warnings.append(warning)
-    output.save('filled.pdf', garbage=3, deflate=True)
-with open('placements.json', 'w', encoding='utf-8') as f:
-    json.dump(report, f, indent=2, ensure_ascii=False)
-print('Warnings:', warnings or 'none')
-print('Review the preview and downloaded PDF before using it.')
+def check_analysis_input():
+    if analysis_input != (pdf_bytes, normalize_answers(answers)):
+        raise ValueError('Run Analyze for the current PDF and answers first.')
+
+
+def placement_editor_data():
+    """Render page images and express both sets of boxes in display coordinates."""
+    from base64 import b64encode
+
+    pages, initial = [], []
+    with pymupdf.open(stream=pdf_bytes, filetype='pdf') as doc:
+        for page in doc:
+            pixmap = page.get_pixmap(dpi=100, alpha=False)
+            image = b64encode(pixmap.tobytes('png')).decode('ascii')
+            pages.append({'image': 'data:image/png;base64,' + image,
+                          'ratio': pixmap.width / pixmap.height})
+        for placement in refined:
+            page = doc[placement['page'] - 1]
+            rect = (pymupdf.Rect(placement['rect']) * page.rotation_matrix) & page.rect
+            if rect.is_empty:
+                continue
+            box = [coordinate * 1000 / dimension for coordinate, dimension in
+                   zip(rect, (page.rect.width, page.rect.height) * 2)]
+            initial.append(dict(placement, box=box))
+    return pages, initial
+
+
+def resolve_review(edits, initial):
+    """Validate editor output and retain geometry for boxes that were unchanged."""
+    if not isinstance(edits, list):
+        raise ValueError('Approve placements in the editor before filling.')
+
+    def identity(field):
+        return field['page'], field['key'], field['type'], tuple(field['box'])
+
+    originals = {identity(field): field for field in initial}
+    approved = []
+    with pymupdf.open(stream=pdf_bytes, filetype='pdf') as doc:
+        for edit in edits:
+            page_number = edit.get('page') if isinstance(edit, dict) else None
+            if type(page_number) is not int or not 1 <= page_number <= len(doc):
+                raise ValueError('Each placement must have a valid page number.')
+            key, kind, box = edit.get('key'), edit.get('type'), edit.get('box')
+            if not isinstance(key, str) or key not in answer_specs:
+                raise ValueError('Each placement must be linked to a supplied answer.')
+            if kind not in ('text', 'checkbox', 'option'):
+                raise ValueError(f'{key}: invalid field type.')
+            if (not isinstance(box, list) or len(box) != 4
+                    or any(type(value) not in (int, float) for value in box)
+                    or not (0 <= box[0] < box[2] <= 1000 and 0 <= box[1] < box[3] <= 1000)):
+                raise ValueError(f'{key}: invalid field box.')
+            original = originals.get(identity(edit))
+            if original is not None:
+                approved.append(original)
+                continue
+            page = doc[page_number - 1]
+            rect = page_rect(page, box) * page.derotation_matrix
+            placement = {'key': key, 'type': kind, 'page': page_number, 'box': box,
+                         'rect': list(rect), 'cells': []}
+            if kind == 'option':
+                placement['option_label'] = str(answer_specs[key]['value'])
+            approved.append(placement)
+    return approved
+
+
+def fill_reviewed_pdf():
+    global report
+    report = None
+    check_analysis_input()
+    if approved_placements is None:
+        raise ValueError('Approve placements in the Review cell first.')
+    found = {item['key'] for item in approved_placements}
+    result = {'placements': approved_placements, 'model_suggestions': placements,
+              'not_found': [key for key in answer_specs if key not in found],
+              'warnings': warnings.copy()}
+    with pymupdf.open(stream=pdf_bytes, filetype='pdf') as output:
+        for placement in approved_placements:
+            page = output[placement['page'] - 1]
+            warning = draw_answer(page, placement, answer_specs[placement['key']]['value'])
+            if warning:
+                result['warnings'].append(warning)
+        output.save('filled.pdf', garbage=3, deflate=True)
+    with open('placements.json', 'w', encoding='utf-8') as file:
+        json.dump(result, file, indent=2, ensure_ascii=False)
+    report = result
+    print('Missing answers:', report['not_found'] or 'none')
+    print('Warnings:', report['warnings'] or 'none')
