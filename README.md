@@ -2,14 +2,25 @@
 
 The local Streamlit application is in `PDF-Filling/streamlit/`. The separate Google Colab notebook and its supporting code are in `PDF-Filling/colab/`. The Colab notebook pulls its code from GitHub, so changes must be pushed to the branch selected in the notebook before they can be used there.
 
-Streamlit + Ollama Qwen3-VL + PyMuPDF. Upload a PDF and provide answers as JSON; review AI-suggested boxes and download the filled PDF.
+Streamlit + Ollama Qwen3.5 + PyMuPDF. Upload a PDF and provide answers as JSON. Analyze page 1, review the blue Qwen suggestions and red refined boxes, then approve the placements and fill the PDF.
 
-From the repository root with Ollama running and qwen3-vl:4b-instruct downloaded:
+From the repository root with Ollama running:
 
+    ollama pull qwen3.5:9b
     .\.venv\Scripts\Activate.ps1
     python -m pip install -r PDF-Filling/streamlit/requirements.txt
     streamlit run PDF-Filling/streamlit/app.py
 
-Use descriptive answer keys and boolean values for checkboxes. Suggested boxes use normalized 0-1000 coordinates from the top left, with one-based page numbers. Check every placement and the downloaded PDF; the model can misplace or omit fields. Text that cannot fit is reported. Password-protected files and signatures are not supported. PyMuPDF is available under AGPL or commercial terms.
+Use descriptive answer keys and boolean values for checkboxes. In Review, move, resize, relink, add, or remove boxes. Click an uncovered blue suggestion to use it as a placement. Check every placement and the downloaded PDF because the model can misplace or omit fields. Text that cannot fit is reported. Password-protected files and signatures are not supported. PyMuPDF is available under AGPL or commercial terms.
 
-Performance settings let you lower rendering DPI. Ollama requests have no timeout, so CPU inference may take minutes or wait indefinitely. Lower DPI can reduce accuracy. Model output is capped at 512 tokens per page.
+You can mix flat answers with explicit field types:
+
+```json
+{
+  "Nama Lengkap": {"type": "text", "value": "Jane Doe"},
+  "Bertindak untuk": {"type": "option", "value": "Diri sendiri"},
+  "Setuju": {"type": "checkbox", "value": true}
+}
+```
+
+Performance settings let you lower rendering DPI. Ollama requests have no timeout, so CPU inference may take minutes or wait indefinitely. Lower DPI can reduce accuracy. The model output limit scales with the number of answers, from 512 to 4096 tokens.

@@ -1,0 +1,5 @@
+streamlit>=1.54
+pymupdf
+ollama>=0.6
+pydantic>=2
+httpx

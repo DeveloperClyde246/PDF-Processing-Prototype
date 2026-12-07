@@ -1,5 +1,5 @@
 // Colab waits for the approved mapping returned by this editor.
-async function editPlacements(mount, pages, suggestions, initial, keys) {
+async function editPlacements(mount, pages, suggestions, initial, keys, fixedTypes = {}) {
     const fields = initial.map(field => ({...field, box: [...field.box]}));
     const root = document.createElement('div');
     root.innerHTML = `
@@ -37,6 +37,7 @@ async function editPlacements(mount, pages, suggestions, initial, keys) {
     let selected = -1;
     let drag = null;
     const currentPage = () => Number(pageMenu.value);
+    const fixedType = key => Object.hasOwn(fixedTypes, key) ? fixedTypes[key] : null;
 
     function shape(tag, attributes, label) {
         const item = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -99,7 +100,8 @@ async function editPlacements(mount, pages, suggestions, initial, keys) {
             typeMenu.value = field.type;
         }
         placementMenu.value = selected;
-        answerMenu.disabled = typeMenu.disabled = control('remove').disabled = !field;
+        answerMenu.disabled = control('remove').disabled = !field;
+        typeMenu.disabled = !field || Boolean(fixedType(field.key));
         const missing = keys.filter(key => !fields.some(field => field.key === key));
         control('status').textContent = missing.length
             ? `No box for ${missing.join(', ')}.`
@@ -138,11 +140,16 @@ async function editPlacements(mount, pages, suggestions, initial, keys) {
     preview.onlostpointercapture = () => { drag = null; };
     pageMenu.onchange = () => { selected = -1; render(); };
     placementMenu.onchange = () => { selected = Number(placementMenu.value); render(); };
-    answerMenu.onchange = () => { fields[selected].key = answerMenu.value; render(); };
+    answerMenu.onchange = () => {
+        const field = fields[selected];
+        field.key = answerMenu.value;
+        field.type = fixedType(field.key) || field.type;
+        render();
+    };
     typeMenu.onchange = () => { fields[selected].type = typeMenu.value; render(); };
     control('add').onclick = () => {
         const key = keys.find(name => !fields.some(field => field.key === name)) || keys[0];
-        fields.push({key, page: currentPage(), type: 'text', box: [400, 440, 600, 475]});
+        fields.push({key, page: currentPage(), type: fixedType(key) || 'text', box: [400, 440, 600, 475]});
         selected = fields.length - 1;
         render();
     };
@@ -151,7 +158,7 @@ async function editPlacements(mount, pages, suggestions, initial, keys) {
 
     return new Promise(resolve => {
         control('approve').onclick = () => {
-            control('status').textContent = `${fields.length} placements approved. Run the Fill cell next.`;
+            control('status').textContent = `${fields.length} placements approved. Fill the PDF to apply them.`;
             root.querySelectorAll('select, button').forEach(input => { input.disabled = true; });
             preview.style.pointerEvents = 'none';
             resolve(fields);
