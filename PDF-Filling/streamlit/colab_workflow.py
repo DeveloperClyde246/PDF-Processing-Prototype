@@ -37,6 +37,24 @@ def normalize_answers(raw):
     return normalized
 
 
+def normalize_page_answers(raw, page_count):
+    if not isinstance(raw, dict):
+        return normalize_answers(raw)
+    values, pages = {}, {}
+    for label, entry in raw.items():
+        if isinstance(entry, dict) and "page" in entry:
+            page = entry["page"]
+            if type(page) is not int or not 1 <= page <= page_count:
+                raise ValueError(f"{label}: page must be an integer from 1 to {page_count}.")
+            pages[label] = page
+            entry = {key: value for key, value in entry.items() if key != "page"}
+        values[label] = entry
+    answers = normalize_answers(values)
+    for label, page in pages.items():
+        answers[label]["page"] = page
+    return answers
+
+
 def rect(page, box):
     r = page.rect
     return pymupdf.Rect(r.x0+box[0]*r.width/1000, r.y0+box[1]*r.height/1000,
