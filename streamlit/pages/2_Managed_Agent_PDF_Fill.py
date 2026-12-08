@@ -150,6 +150,7 @@ Answer data:
         "agent_seconds": agent_seconds,
         "total_seconds": perf_counter() - started,
         "usage": interaction.get("usage", {}),
+        "setup_usage": setup.get("usage", {}),
         "notes": "\n\n".join(notes),
         "cleanup_warning": cleanup_warning,
     }
@@ -206,10 +207,20 @@ if result is not None:
         st.warning(result["cleanup_warning"])
     if result["filled"] == source:
         st.warning("The downloaded PDF is identical to the original.")
+    usage = result.get("usage") or {}
+    st.caption("Token usage for the fill interaction.")
+    input_tokens = usage.get("total_input_tokens")
+    output_tokens = usage.get("total_output_tokens")
+    total_tokens = usage.get("total_tokens")
+    columns = st.columns(3)
+    for column, label, count in zip(columns, ("Input tokens", "Output tokens", "Total tokens"), (
+        input_tokens, output_tokens, total_tokens,
+    )):
+        column.metric(label, f"{count:,}" if type(count) is int else "Unavailable")
     with st.expander("Agent report and token usage"):
         if result["notes"]:
             st.text(result["notes"])
-        st.json(result["usage"])
+        st.json({"fill": usage, "sandbox_setup": result.get("setup_usage") or "Unavailable"})
     with pymupdf.open(stream=result["filled"], filetype="pdf") as output:
         number = st.number_input("Preview page", min_value=1, max_value=len(output), step=1)
         st.image(output[number - 1].get_pixmap(dpi=100, alpha=False).tobytes("png"))

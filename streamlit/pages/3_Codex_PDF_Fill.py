@@ -13,7 +13,7 @@ import streamlit as st
 from colab_workflow import normalize_page_answers
 
 
-JOB_ROOT = Path(__file__).resolve().parents[3] / "tmp" / "codex-pdf-fill"
+JOB_ROOT = Path(__file__).resolve().parents[2] / "tmp" / "codex-pdf-fill"
 
 
 def find_codex():

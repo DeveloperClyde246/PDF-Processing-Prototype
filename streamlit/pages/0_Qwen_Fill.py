@@ -12,7 +12,7 @@ import streamlit as st
 
 from colab_workflow import build_review, fill_pdf, normalize_answers, render_qwen_preview, valid
 
-FILLING_DIR = Path(__file__).resolve().parents[1]
+FILLING_DIR = Path(__file__).resolve().parents[2] / "PDF-Filling"
 
 PROMPT = """Find blank answer areas in this form for the provided answers.
 Return a JSON object with a placements array. Each placement must have key, type, and box.
@@ -41,15 +41,15 @@ editor_source = (FILLING_DIR / "colab" / "placement_editor.js").read_text(encodi
 placement_editor = st.components.v2.component(
     "pdf_placement_editor",
     html="<div data-editor></div>",
-    
+
     js=editor_source + """
-export default function ({ parentElement, data, setStateValue }) {
-    const mount = parentElement.querySelector('[data-editor]');
-    if (mount.firstChild) return;
-    editPlacements(mount, data.pages, data.suggestions, data.initial, data.keys, data.types)
-        .then(approved => setStateValue('approved', approved));
-}
-""",
+    export default function ({ parentElement, data, setStateValue }) {
+        const mount = parentElement.querySelector('[data-editor]');
+        if (mount.firstChild) return;
+        editPlacements(mount, data.pages, data.suggestions, data.initial, data.keys, data.types)
+            .then(approved => setStateValue('approved', approved));
+    }
+    """,
 )
 
 st.set_page_config(page_title="AI PDF Filling", layout="wide")
@@ -114,7 +114,7 @@ if st.button("Analyze page 1", type="primary"):
                         options={"temperature": 0, "num_predict": output_budget},
                         messages=[{"role": "user", "content": PROMPT+json.dumps(answers, ensure_ascii=False), "images": [image]}])
                     for chunk in stream:
-                        events.put(("chunk", (chunk.message.content or "", chunk.done_reason)))
+                        events.put(("chunk", (chunk.message.content or "", chunk.done_reason, chunk.prompt_eval_count, chunk.eval_count)))
                 except Exception as exc:
                     events.put(("error", exc))
                 finally:
@@ -123,6 +123,7 @@ if st.button("Analyze page 1", type="primary"):
             threading.Thread(target=request_model, daemon=True).start()
             receiving = False
             done_reason = None
+            usage = (None, None)
             while True:
                 elapsed = int(time.monotonic()-started)
                 phase = "Receiving model output" if receiving else "Waiting for first model output"
@@ -135,7 +136,9 @@ if st.button("Analyze page 1", type="primary"):
                     raise value
                 if kind == "done":
                     break
-                content, reason = value
+                content, reason, prompt_count, output_count = value
+                if prompt_count is not None or output_count is not None:
+                    usage = (prompt_count, output_count)
                 if reason:
                     done_reason = reason
                 if content:
@@ -164,13 +167,20 @@ if st.button("Analyze page 1", type="primary"):
             pages, refined = build_review(doc, placements, answers)
         analysis = {
             "inputs": inputs, "answer_specs": answers, "pages": pages, "suggestions": placements,
-            "refined": refined, "warnings": warnings, "editor_key": uuid4().hex,
+            "refined": refined, "warnings": warnings, "editor_key": uuid4().hex, "usage": usage,
         }
         st.session_state["analysis"] = analysis
     except Exception as exc:
         st.error(f"Could not analyze PDF: {exc}")
 
 if analysis is not None:
+    input_tokens, output_tokens = analysis.get("usage", (None, None))
+    total_tokens = input_tokens + output_tokens if None not in (input_tokens, output_tokens) else None
+    columns = st.columns(3)
+    for column, label, count in zip(columns, ("Input tokens", "Output tokens", "Total tokens"), (
+        input_tokens, output_tokens, total_tokens,
+    )):
+        column.metric(label, f"{count:,}" if type(count) is int else "Unavailable")
     with st.expander("Qwen-only preview"):
         if "qwen_preview" not in analysis:
             analysis["qwen_preview"] = render_qwen_preview(source, analysis["suggestions"])

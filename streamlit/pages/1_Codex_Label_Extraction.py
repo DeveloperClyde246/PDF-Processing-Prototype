@@ -1,17 +1,14 @@
-from contextlib import contextmanager
 from pathlib import Path
 from time import perf_counter
 from typing import Literal
-from uuid import uuid4
 import hashlib
 import json
-import os
-import shutil
-import subprocess
 
 import pymupdf
 import streamlit as st
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
+
+from codex_pdf import find_codex, inspect_page_with_codex, render_page
 
 
 class Field(BaseModel):
@@ -31,38 +28,22 @@ class PageFields(BaseModel):
     fields: list[Field]
 
 
-def render_page(page: pymupdf.Page, dpi: int = 180) -> bytes:
-    scale = min(dpi / 72, 2400 / max(page.rect.width, page.rect.height))
-    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
-
-
-@contextmanager
-def job_workspace(job_root):
-    # Inherit the repository ACLs so the CLI sandbox can access the job.
-    root = job_root.resolve()
-    workspace = root / f"job-{uuid4().hex}"
-    workspace.mkdir(parents=True)
-    try:
-        yield workspace
-    finally:
-        if workspace.resolve().parent == root:
-            shutil.rmtree(workspace)
-
-
 def extract_pdf_fields(source, find_executable, extract_page):
     with pymupdf.open(stream=source, filetype="pdf") as pdf:
         if not pdf.is_pdf or pdf.needs_pass or not pdf.page_count:
             raise ValueError("Upload a PDF with at least one page and no password.")
         executable = find_executable()
         fields = []
+        usage_by_page = []
         for page in pdf:
             page_number = page.number + 1
             try:
-                result = extract_page(executable, page)
+                result, usage = extract_page(executable, page)
+                usage_by_page.append(usage)
             except ValueError as exc:
                 raise ValueError(f"Page {page_number}. {exc}") from exc
             fields.extend({"page": page_number, **field.model_dump()} for field in result.fields)
-        return {"fields": fields}
+        return {"fields": fields}, usage_by_page
 
 
 def page_prompt(page):
@@ -111,16 +92,30 @@ def show_extraction_page(provider, slug, extract):
         with st.spinner(f"{provider} is inspecting the PDF…", show_time=True):
             started = perf_counter()
             try:
-                result = extract(source)
+                result, usage_by_page = extract(source)
             except (OSError, RuntimeError, ValueError) as exc:
                 st.error(f"Extraction failed. {exc}")
             else:
-                saved = {"key": key, "result": result, "elapsed": perf_counter() - started}
+                saved = {"key": key, "result": result, "usage_by_page": usage_by_page, "elapsed": perf_counter() - started}
                 st.session_state[state_key] = saved
 
     if saved:
         result = saved["result"]
         st.caption(f"Found {len(result['fields'])} fields in {saved['elapsed']:.1f} seconds.")
+        usage_by_page = saved.get("usage_by_page", [])
+        reported = [usage for usage in usage_by_page if usage]
+        if reported:
+            columns = st.columns(3)
+            for column, key, label in zip(columns, ("input_tokens", "output_tokens", "total_tokens"),
+                                          ("Input tokens", "Output tokens", "Total tokens")):
+                values = [usage[key] for usage in reported if key in usage]
+                column.metric(label, f"{sum(values):,}" if values else "Unavailable")
+            if len(reported) < len(usage_by_page):
+                st.caption(f"Token usage covers {len(reported)} of {len(usage_by_page)} pages.")
+            with st.expander("Token usage by page"):
+                st.json({page: usage or "Unavailable" for page, usage in enumerate(usage_by_page, 1)})
+        else:
+            st.caption(f"{provider} did not report token usage for this extraction.")
         st.download_button(
             "Download JSON",
             json.dumps(result, indent=2, ensure_ascii=False),
@@ -140,59 +135,12 @@ def show_extraction_page(provider, slug, extract):
                     st.json({"fields": fields})
 
 
-JOB_ROOT = Path(__file__).resolve().parents[2] / "tmp" / "codex-label-extraction"
-
-
-def find_codex():
-    executable = shutil.which("codex")
-    if executable:
-        return executable
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        bundled_bin = Path(local_app_data) / "OpenAI" / "Codex" / "bin"
-        newest = max(bundled_bin.glob("*/codex.exe"), key=lambda path: path.stat().st_mtime, default=None)
-        if newest is not None:
-            return str(newest)
-    raise ValueError("Install the Codex CLI or add it to PATH, then run `codex login`.")
-
-
-def extract_with_codex(source: bytes) -> dict:
+def extract_with_codex(source: bytes):
     return extract_pdf_fields(source, find_codex, extract_page_with_codex)
 
 
 def extract_page_with_codex(executable, page):
-    with job_workspace(JOB_ROOT) as workspace:
-        image = workspace / "page.png"
-        image.write_bytes(render_page(page, dpi=240))
-        schema = workspace / "schema.json"
-        schema.write_text(json.dumps(PageFields.model_json_schema()), encoding="utf-8")
-        output = workspace / "fields.json"
-        try:
-            completed = subprocess.run(
-                [executable, "--ask-for-approval", "never", "exec", "--sandbox", "read-only",
-                 "--cd", str(workspace), "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
-                 "--color", "never", "--image", str(image), "--output-schema", str(schema),
-                 "--output-last-message", str(output), "-"],
-                cwd=workspace, input=page_prompt(page), encoding="utf-8", errors="replace",
-                capture_output=True, timeout=600,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("The Codex extraction exceeded 10 minutes.") from exc
-        if completed.returncode:
-            diagnostic = completed.stderr.lower()
-            if any(marker in diagnostic for marker in ("not logged in", "unauthorized", "401")):
-                raise ValueError("Sign in using `codex login` and retry.")
-            if any(marker in diagnostic for marker in ("usage limit", "rate limit", "429")):
-                raise ValueError("Codex reached a usage or rate limit. Try again when it resets.")
-            if "failed to initialize" in diagnostic and "access is denied" in diagnostic:
-                raise ValueError("Windows denied Codex access to its local runtime. Launch Streamlit from your regular PowerShell session.")
-            raise ValueError(f"Codex exited with code {completed.returncode}. Check `codex login status`.")
-        if not output.is_file():
-            raise ValueError("Codex completed without returning an extraction result.")
-        try:
-            return PageFields.model_validate_json(output.read_bytes())
-        except ValidationError as exc:
-            raise ValueError("Codex returned invalid field JSON.") from exc
+    return inspect_page_with_codex(executable, page, page_prompt(page), PageFields)
 
 
 show_extraction_page("Codex", "codex", extract_with_codex)

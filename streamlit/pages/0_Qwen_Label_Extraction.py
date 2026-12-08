@@ -55,7 +55,7 @@ def render_page(page: pymupdf.Page, dpi: int = 180) -> bytes:
     return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
 
 
-def request_fields(client: ollama.Client, model: str, image: bytes) -> PageFields:
+def request_fields(client: ollama.Client, model: str, image: bytes) -> tuple[PageFields, tuple[int | None, int | None]]:
     try:
         response = client.chat(
             model=model,
@@ -66,7 +66,7 @@ def request_fields(client: ollama.Client, model: str, image: bytes) -> PageField
         )
         if response.done_reason == "length":
             raise ValueError("Qwen reached its output limit before finishing.")
-        return PageFields.model_validate_json(response.message.content or "")
+        return PageFields.model_validate_json(response.message.content or ""), (response.prompt_eval_count, response.eval_count)
     except ConnectionError as exc:
         raise ValueError("Start Ollama and try again.") from exc
     except httpx.TimeoutException as exc:
@@ -89,13 +89,13 @@ def extract_first_page(source: bytes, model: str):
         client = ollama.Client(timeout=600)
         dpi = 180
         try:
-            result = request_fields(client, model, render_page(pdf[0], dpi))
+            result, usage = request_fields(client, model, render_page(pdf[0], dpi))
         except ollama.ResponseError as exc:
             if not runner_disconnected(exc):
                 raise ValueError(str(exc)) from exc
             dpi = 110
             try:
-                result = request_fields(client, model, render_page(pdf[0], dpi))
+                result, usage = request_fields(client, model, render_page(pdf[0], dpi))
             except ollama.ResponseError as retry_error:
                 if runner_disconnected(retry_error):
                     raise ValueError(
@@ -104,7 +104,7 @@ def extract_first_page(source: bytes, model: str):
                     ) from retry_error
                 raise ValueError(str(retry_error)) from retry_error
 
-    return {"fields": [{"page": 1, **field.model_dump()} for field in result.fields]}, dpi
+    return {"fields": [{"page": 1, **field.model_dump()} for field in result.fields]}, dpi, usage
 
 
 st.set_page_config(page_title="PDF Label Extraction", layout="wide")
@@ -129,19 +129,27 @@ if st.button("Extract fields", type="primary", disabled=not model):
     with st.spinner("Analyzing page 1…", show_time=True):
         started_at = perf_counter()
         try:
-            result, dpi = extract_first_page(source, model)
+            result, dpi, usage = extract_first_page(source, model)
         except (ValueError, RuntimeError) as exc:
             st.error(f"Extraction failed. {exc}")
         else:
             saved = {
                 "key": request_key,
                 "result": result,
+                "usage": usage,
                 "dpi": dpi,
                 "elapsed_seconds": perf_counter() - started_at,
             }
             st.session_state["extraction"] = saved
 
 if saved:
+    input_tokens, output_tokens = saved.get("usage", (None, None))
+    total_tokens = input_tokens + output_tokens if None not in (input_tokens, output_tokens) else None
+    columns = st.columns(3)
+    for column, label, count in zip(columns, ("Input tokens", "Output tokens", "Total tokens"), (
+        input_tokens, output_tokens, total_tokens,
+    )):
+        column.metric(label, f"{count:,}" if type(count) is int else "Unavailable")
     result = saved["result"]
     st.caption(f"Extraction took {saved['elapsed_seconds']:.1f} seconds.")
     if saved["dpi"] == 110:

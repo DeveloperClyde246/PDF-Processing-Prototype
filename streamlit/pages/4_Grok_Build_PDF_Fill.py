@@ -13,7 +13,7 @@ import streamlit as st
 from colab_workflow import normalize_page_answers
 
 
-JOB_ROOT = Path(__file__).resolve().parents[3] / "tmp" / "grok-pdf-fill"
+JOB_ROOT = Path(__file__).resolve().parents[2] / "tmp" / "grok-pdf-fill"
 GROK_TIMEOUT_MINUTES = 30
 
 
@@ -160,6 +160,7 @@ Stop once the PDF and report are ready.
             detail = (stderr.strip() or stdout.strip())[-600:]
             raise ValueError(f"Grok Build exited with code {completed.returncode}. {detail}")
         messages = []
+        usage = {}
         denied = False
         last_tool = None
         for line in stdout.splitlines():
@@ -171,6 +172,8 @@ Stop once the PDF and report are ready.
                 continue
             if event.get("type") == "text":
                 messages.append(event.get("data") or "")
+            if event.get("type") in {"usage", "end"} and isinstance(event.get("usage"), dict) and event["usage"]:
+                usage = event["usage"]
             if event.get("type") == "tool_call" and isinstance(event.get("toolName"), str):
                 last_tool = event["toolName"]
             if event.get("type") == "tool_call_update" and (event.get("rawOutput") or {}).get("rejected"):
@@ -197,7 +200,7 @@ Stop once the PDF and report are ready.
             if isinstance(loaded, dict):
                 report = loaded
         timings = {"layout": layout_seconds, "first_python": first_python, "pdf_written": pdf_written}
-        return target.read_bytes(), notes, report, perf_counter() - started, timed_out, timings
+        return target.read_bytes(), notes, report, perf_counter() - started, timed_out, timings, usage
     finally:
         if workspace.resolve().parent == job_root:
             shutil.rmtree(workspace)
@@ -231,20 +234,29 @@ if st.button("Run Grok Build fill", type="primary", disabled=not executable):
             page_count = original.page_count
         answers = normalize_page_answers(json.loads(answers_text), page_count)
         with st.spinner("Grok Build is filling the PDF…", show_time=True):
-            filled, notes, report, elapsed, timed_out, timings = fill_with_grok(
+            filled, notes, report, elapsed, timed_out, timings, usage = fill_with_grok(
                 source, answers, executable, page_count,
             )
         with pymupdf.open(stream=filled, filetype="pdf") as output:
             if not output.is_pdf or output.needs_pass or output.page_count != page_count:
                 raise ValueError("Grok Build returned an invalid PDF or changed the page count.")
         result = {"inputs": inputs, "filled": filled, "notes": notes, "report": report,
-                  "elapsed": elapsed, "timed_out": timed_out, "timings": timings}
+                  "elapsed": elapsed, "timed_out": timed_out, "timings": timings, "usage": usage}
         st.session_state["grok_pdf_result"] = result
     except (OSError, ValueError, RuntimeError) as exc:
         st.error(f"Could not complete the Grok Build fill. {exc}")
 
 if result is not None:
     st.metric("Grok Build processing", f'{result["elapsed"]:.2f} s')
+    usage = result.get("usage") or {}
+    columns = st.columns(3)
+    for column, key, label in zip(columns, ("input_tokens", "output_tokens", "total_tokens"),
+                                  ("Input tokens", "Output tokens", "Total tokens")):
+        count = usage.get(key)
+        column.metric(label, f"{count:,}" if type(count) is int else "Unavailable")
+    if usage:
+        with st.expander("Grok Build token details"):
+            st.json(usage)
     timings = result.get("timings")
     if timings:
         layout_metric, python_metric, pdf_metric = st.columns(3)

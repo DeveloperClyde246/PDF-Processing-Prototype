@@ -202,6 +202,15 @@ if result is not None:
         st.warning("No usable mapping for " + ", ".join(result["missing"]))
     for warning in result["warnings"]:
         st.warning(warning)
+    usage = result.get("usage") or {}
+    input_tokens = usage.get("promptTokenCount")
+    output_tokens = usage.get("candidatesTokenCount")
+    total_tokens = usage.get("totalTokenCount")
+    columns = st.columns(3)
+    for column, label, count in zip(columns, ("Input tokens", "Output tokens", "Total tokens"), (
+        input_tokens, output_tokens, total_tokens,
+    )):
+        column.metric(label, f"{count:,}" if type(count) is int else "Unavailable")
     with st.expander("Gemini mapping and token usage"):
         st.json({"placements": result["suggestions"], "usage": result["usage"]})
     if result["filled"] != source:

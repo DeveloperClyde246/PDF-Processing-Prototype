@@ -43,14 +43,16 @@ def extract_pdf_fields(source, find_executable, extract_page):
             raise ValueError("Upload a PDF with at least one page and no password.")
         executable = find_executable()
         fields = []
+        usage_by_page = []
         for page in pdf:
             page_number = page.number + 1
             try:
-                result = extract_page(executable, page)
+                result, usage = extract_page(executable, page)
+                usage_by_page.append(usage)
             except ValueError as exc:
                 raise ValueError(f"Page {page_number}. {exc}") from exc
             fields.extend({"page": page_number, **field.model_dump()} for field in result.fields)
-        return {"fields": fields}
+        return {"fields": fields}, usage_by_page
 
 
 def page_prompt(page):
@@ -99,16 +101,31 @@ def show_extraction_page(provider, slug, extract):
         with st.spinner(f"{provider} is inspecting the PDF…", show_time=True):
             started = perf_counter()
             try:
-                result = extract(source)
+                result, usage_by_page = extract(source)
             except (OSError, RuntimeError, ValueError) as exc:
                 st.error(f"Extraction failed. {exc}")
             else:
-                saved = {"key": key, "result": result, "elapsed": perf_counter() - started}
+                saved = {"key": key, "result": result, "usage_by_page": usage_by_page, "elapsed": perf_counter() - started}
                 st.session_state[state_key] = saved
 
     if saved:
         result = saved["result"]
         st.caption(f"Found {len(result['fields'])} fields in {saved['elapsed']:.1f} seconds.")
+        usage_by_page = saved.get("usage_by_page", [])
+        reported = [usage for usage in usage_by_page if usage]
+        if reported:
+            st.caption("Token counts cover completed Grok attempts.")
+            columns = st.columns(3)
+            for column, key, label in zip(columns, ("input_tokens", "output_tokens", "total_tokens"),
+                                          ("Input tokens", "Output tokens", "Total tokens")):
+                values = [usage[key] for usage in reported if key in usage]
+                column.metric(label, f"{sum(values):,}" if values else "Unavailable")
+            if len(reported) < len(usage_by_page):
+                st.caption(f"Token usage covers {len(reported)} of {len(usage_by_page)} pages.")
+            with st.expander("Token usage by page"):
+                st.json({page: usage or "Unavailable" for page, usage in enumerate(usage_by_page, 1)})
+        else:
+            st.caption(f"{provider} did not report token usage for this extraction.")
         st.download_button(
             "Download JSON",
             json.dumps(result, indent=2, ensure_ascii=False),
@@ -170,13 +187,13 @@ def extract_page_with_grok(executable, page):
     env.pop("CURSOR_API_KEY", None)
     try:
         try:
-            text, diagnostic = prompt_grok(
+            text, diagnostic, usage = prompt_grok(
                 executable, env, prompt, image, f"Grok page {page.number + 1}", "low",
             )
         except ValueError as exc:
             if "agent looping detected" not in str(exc).lower():
                 raise
-            text, diagnostic = prompt_grok(
+            text, diagnostic, usage = prompt_grok(
                 executable, env, prompt, image, f"Grok page {page.number + 1}, medium effort", "medium",
             )
     except subprocess.TimeoutExpired as exc:
@@ -191,7 +208,7 @@ def extract_page_with_grok(executable, page):
             raise ValueError("Grok Build reached a usage or rate limit. Try again when it resets.")
         detail = diagnostic.strip().splitlines()[-1][:300] if diagnostic.strip() else "Grok Build returned no text."
         raise ValueError(detail)
-    return parse_grok_fields(text)
+    return parse_grok_fields(text), usage
 
 
 def prompt_grok(executable, env, prompt, image_base64, label, effort):
@@ -295,7 +312,7 @@ def prompt_grok(executable, env, prompt, image_base64, label, effort):
             rpc("session/set_mode", {"sessionId": session_id, "modeId": "ask"})
         except ValueError:
             pass
-        rpc("session/prompt", {
+        result = rpc("session/prompt", {
             "sessionId": session_id,
             "prompt": [
                 {"type": "text", "text": prompt},
@@ -313,7 +330,17 @@ def prompt_grok(executable, env, prompt, image_base64, label, effort):
         for reader in readers:
             reader.join()
     log(f"Exited with code {process.returncode}")
-    return "".join(response), "".join(diagnostics)
+    raw_usage = (result.get("_meta") or {}).get("usage") or {}
+    usage = {
+        name: raw_usage[key]
+        for name, key in {
+            "input_tokens": "inputTokens", "output_tokens": "outputTokens",
+            "total_tokens": "totalTokens", "cached_input_tokens": "cachedReadTokens",
+            "reasoning_tokens": "reasoningTokens",
+        }.items()
+        if type(raw_usage.get(key)) is int
+    }
+    return "".join(response), "".join(diagnostics), usage
 
 
 def parse_grok_fields(stdout):
