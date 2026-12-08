@@ -1,8 +1,8 @@
-from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock, Thread
 from time import perf_counter
 from typing import Literal
-from uuid import uuid4
+import base64
 import hashlib
 import json
 import os
@@ -35,19 +35,6 @@ class PageFields(BaseModel):
 def render_page(page: pymupdf.Page, dpi: int = 180) -> bytes:
     scale = min(dpi / 72, 2400 / max(page.rect.width, page.rect.height))
     return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
-
-
-@contextmanager
-def job_workspace(job_root):
-    # Inherit the repository ACLs so the CLI sandbox can access the job.
-    root = job_root.resolve()
-    workspace = root / f"job-{uuid4().hex}"
-    workspace.mkdir(parents=True)
-    try:
-        yield workspace
-    finally:
-        if workspace.resolve().parent == root:
-            shutil.rmtree(workspace)
 
 
 def extract_pdf_fields(source, find_executable, extract_page):
@@ -141,9 +128,6 @@ def show_extraction_page(provider, slug, extract):
                     st.json({"fields": fields})
 
 
-JOB_ROOT = Path(__file__).resolve().parents[2] / "tmp" / "grok-label-extraction"
-
-
 def find_grok():
     executable = shutil.which("grok")
     if executable:
@@ -159,49 +143,183 @@ def extract_with_grok(source: bytes) -> dict:
     return extract_pdf_fields(source, find_grok, extract_page_with_grok)
 
 
+def page_png(page) -> bytes:
+    image = b""
+    for dpi in (160, 120, 96, 72):
+        image = render_page(page, dpi)
+        if len(image) <= 800_000:
+            return image
+    return image
+
+
 def extract_page_with_grok(executable, page):
-    with job_workspace(JOB_ROOT) as workspace:
-        (workspace / "page.png").write_bytes(render_page(page, dpi=240))
-        prompt = workspace / "prompt.txt"
-        prompt.write_text(
-            "Use the Read tool to open page.png in the current folder before answering. "
-            "Return only a JSON object matching this schema:\n"
-            + json.dumps(PageFields.model_json_schema()) + "\n\n" + page_prompt(page),
-            encoding="utf-8",
-        )
-        env = os.environ.copy()
-        env.pop("XAI_API_KEY", None)
-        env.pop("CURSOR_API_KEY", None)
+    image = base64.b64encode(page_png(page)).decode("ascii")
+    text = page.get_text(sort=True)
+    if len(text) > 12_000:
+        text = text[:12_000]
+    prompt = (
+        "The page image is attached to this message. Do not use tools. "
+        "Return only a JSON object matching this schema:\n"
+        + json.dumps(PageFields.model_json_schema()) + "\n\n"
+        + page_prompt(page).rsplit("Embedded PDF text (JSON string):\n", 1)[0]
+        + "Embedded PDF text (JSON string):\n"
+        + json.dumps(text, ensure_ascii=False)
+    )
+    env = os.environ.copy()
+    env.pop("XAI_API_KEY", None)
+    env.pop("CURSOR_API_KEY", None)
+    try:
         try:
-            completed = subprocess.run(
-                [executable, "--no-auto-update", "--cwd", str(workspace), "--sandbox", "workspace",
-                 "--permission-mode", "dontAsk", "--tools", "Read", "--allow", "Read",
-                 "--no-plan", "--no-subagents", "--no-memory", "--disable-web-search",
-                 "--output-format", "plain", "--prompt-file", str(prompt)],
-                cwd=workspace, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                encoding="utf-8", errors="replace", timeout=600,
+            text, diagnostic = prompt_grok(
+                executable, env, prompt, image, f"Grok page {page.number + 1}", "low",
             )
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError("Grok Build exceeded the 10-minute limit for this page.") from exc
-        if completed.returncode:
-            diagnostic = (completed.stderr + completed.stdout).lower()
-            if "access is denied" in diagnostic:
-                raise ValueError("Windows denied Grok Build access to its local runtime. Launch Streamlit from your regular PowerShell session.")
-            if any(marker in diagnostic for marker in ("not authenticated", "not logged in", "unauthorized", "grok login")):
-                raise ValueError("Sign in using `grok login` and retry.")
-            if any(marker in diagnostic for marker in ("usage limit", "rate limit", "quota exceeded")):
-                raise ValueError("Grok Build reached a usage or rate limit. Try again when it resets.")
-            errors = [line.partition("Error: ")[2] for line in completed.stderr.splitlines()
-                      if line.startswith("Error: ")]
-            detail = f" {errors[-1][:300]}" if errors else ""
-            raise ValueError(f"Grok Build exited with code {completed.returncode}.{detail}")
-        return parse_grok_fields(completed.stdout)
+        except ValueError as exc:
+            if "agent looping detected" not in str(exc).lower():
+                raise
+            text, diagnostic = prompt_grok(
+                executable, env, prompt, image, f"Grok page {page.number + 1}, medium effort", "medium",
+            )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Grok Build exceeded the 10-minute limit for this page.") from exc
+    if not text:
+        lowered = diagnostic.lower()
+        if "access is denied" in lowered:
+            raise ValueError("Windows denied Grok Build access to its local runtime. Launch Streamlit from your regular PowerShell session.")
+        if any(marker in lowered for marker in ("not authenticated", "not logged in", "unauthorized", "grok login")):
+            raise ValueError("Sign in using `grok login` and retry.")
+        if any(marker in lowered for marker in ("usage limit", "rate limit", "quota exceeded")):
+            raise ValueError("Grok Build reached a usage or rate limit. Try again when it resets.")
+        detail = diagnostic.strip().splitlines()[-1][:300] if diagnostic.strip() else "Grok Build returned no text."
+        raise ValueError(detail)
+    return parse_grok_fields(text)
+
+
+def prompt_grok(executable, env, prompt, image_base64, label, effort):
+    started = perf_counter()
+    response, diagnostics = [], []
+    replies = {}
+    next_id = 0
+    write_lock = Lock()
+
+    def log(message):
+        print(f"[{label} +{perf_counter() - started:.1f}s] {message}", flush=True)
+
+    log("Starting Grok Build")
+    process = subprocess.Popen(
+        [executable, "--no-auto-update", "--sandbox", "workspace", "--permission-mode", "dontAsk",
+         "--no-plan", "--no-subagents", "--no-memory", "--disable-web-search",
+         "--reasoning-effort", "low", "--max-turns", "1", "agent", "--no-leader", "stdio"],
+        env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        encoding="utf-8", errors="replace",
+    )
+
+    def send(message):
+        line = json.dumps(message, ensure_ascii=False) + "\n"
+        with write_lock:
+            process.stdin.write(line)
+            process.stdin.flush()
+
+    def read_errors():
+        for line in process.stderr:
+            diagnostics.append(line)
+            log(line.rstrip())
+
+    def read_stdout():
+        for line in process.stdout:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            method = event.get("method")
+            if method is None and "id" in event:
+                replies[event["id"]] = event
+                continue
+            if method and "id" in event:
+                if method == "session/request_permission":
+                    result = {"outcome": {"outcome": "cancelled"}}
+                else:
+                    result = {}
+                send({"jsonrpc": "2.0", "id": event["id"], "result": result})
+                continue
+            update = (event.get("params") or {}).get("update") if method == "session/update" else None
+            if not isinstance(update, dict):
+                continue
+            kind = update.get("sessionUpdate")
+            content = update.get("content")
+            if kind == "agent_message_chunk" and isinstance(content, dict) and isinstance(content.get("text"), str):
+                if not response:
+                    log("Started receiving response text")
+                response.append(content["text"])
+            elif kind == "tool_call":
+                log(f"tool_call: {update.get('title') or 'tool'}")
+
+    readers = [Thread(target=read_stdout), Thread(target=read_errors)]
+    for reader in readers:
+        reader.start()
+
+    def rpc(method, params):
+        nonlocal next_id
+        next_id += 1
+        request_id = next_id
+        send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        deadline = perf_counter() + 600
+        while request_id not in replies:
+            if process.poll() is not None:
+                raise ValueError("Grok Build exited before answering.")
+            if perf_counter() > deadline:
+                raise subprocess.TimeoutExpired(process.args, 600)
+            readers[0].join(0.2)
+        event = replies[request_id]
+        if "error" in event:
+            message = event["error"].get("message", "Grok Build request failed.")
+            data = event["error"].get("data")
+            if data:
+                detail = data if isinstance(data, str) else json.dumps(data)[:500]
+                message = f"{method}: {message}. {detail}"
+            else:
+                message = f"{method}: {message}"
+            log(message)
+            raise ValueError(message)
+        return event.get("result") or {}
+
+    try:
+        rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        created = rpc("session/new", {"cwd": str(Path.cwd()), "mcpServers": []})
+        session_id = created["sessionId"]
+        rpc("session/set_config_option", {
+            "sessionId": session_id, "configId": "reasoning_effort", "value": effort,
+        })
+        try:
+            rpc("session/set_mode", {"sessionId": session_id, "modeId": "ask"})
+        except ValueError:
+            pass
+        rpc("session/prompt", {
+            "sessionId": session_id,
+            "prompt": [
+                {"type": "text", "text": prompt},
+                {"type": "image", "mimeType": "image/png", "data": image_base64},
+            ],
+        })
+    except subprocess.TimeoutExpired:
+        log("Timed out. Stopping Grok Build.")
+        process.kill()
+        raise
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        for reader in readers:
+            reader.join()
+    log(f"Exited with code {process.returncode}")
+    return "".join(response), "".join(diagnostics)
 
 
 def parse_grok_fields(stdout):
-    # Plain output can include a progress message before the final JSON.
+    # Progress text can appear before the final JSON.
     response = stdout.strip().removesuffix("\n```").rstrip()
-    for match in reversed(list(re.finditer(r"(?m)^[ \t]*\{", response))):
+    for match in reversed(list(re.finditer(r'\{\s*"fields"\s*:', response))):
         try:
             return PageFields.model_validate_json(response[match.start():])
         except ValidationError:

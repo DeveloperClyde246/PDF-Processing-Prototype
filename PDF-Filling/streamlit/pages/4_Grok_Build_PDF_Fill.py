@@ -145,7 +145,7 @@ Stop once the PDF and report are ready.
                      "--allow", "Bash(python fill_pdf.py)",
                      "--deny", "Read(**/grok-events.jsonl)", "--deny", "Read(**/grok-errors.log)",
                      "--no-plan", "--no-subagents",
-                     "--disable-web-search", "--output-format", "streaming-json", "-p", prompt],
+                     "--reasoning-effort", "low", "--disable-web-search", "--output-format", "streaming-json", "-p", prompt],
                     cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=events, stderr=errors,
                 ) as completed:
                 timed_out, first_python, pdf_written = wait_for_grok(completed, workspace, cli_started)

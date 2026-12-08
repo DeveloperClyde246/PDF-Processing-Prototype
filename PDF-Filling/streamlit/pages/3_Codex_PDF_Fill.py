@@ -112,6 +112,7 @@ st.caption('Codex checks the entire PDF. Add an optional "page" number to an ans
 source = pdf.getvalue() if pdf is not None else None
 inputs = (source, pdf.name if pdf is not None else None, answers_text)
 result = st.session_state.get("codex_pdf_result")
+
 if result is not None and result["inputs"] != inputs:
     st.session_state.pop("codex_pdf_result")
     result = None

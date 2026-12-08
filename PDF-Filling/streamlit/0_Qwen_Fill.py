@@ -41,6 +41,7 @@ editor_source = (FILLING_DIR / "colab" / "placement_editor.js").read_text(encodi
 placement_editor = st.components.v2.component(
     "pdf_placement_editor",
     html="<div data-editor></div>",
+    
     js=editor_source + """
 export default function ({ parentElement, data, setStateValue }) {
     const mount = parentElement.querySelector('[data-editor]');
