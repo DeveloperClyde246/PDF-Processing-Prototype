@@ -1,5 +1,48 @@
 # PDF Label Extraction
 
+## Convert a flat PDF with CommonForms FFDNet
+
+Open **CommonForms FFDNet** under **PDF Filling**. Upload a flat PDF, choose a
+model, and click **Detect fields and create fillable PDF**. Download the result
+and open it in a PDF viewer to test the interactive fields.
+
+On Windows, install the CLI from the repository root in a separate environment:
+
+```powershell
+py install 3.12
+py -3.12 -m venv tmp/commonforms-venv
+.\tmp\commonforms-venv\Scripts\python.exe -m pip install commonforms
+```
+
+The page also accepts a `commonforms` executable on PATH. Detection runs on CPU
+and downloads the selected model on its first run.
+
+## Fill an interactive PDF from JSON
+
+Open **JSON PDF Fill** under **PDF Filling**. Upload an interactive PDF and
+paste an object keyed by PDF field labels or internal field names. Each entry
+specifies a `type`, a `value`, and a `page` number starting at 1. Use strings
+for identifiers that contain leading zeros. The page reports entries it cannot
+match and lets you download the filled PDF with its fields still editable.
+
+## Review and reuse a flat PDF form
+
+Open **Reviewed PDF Form** under **PDF Filling** and upload the original flat
+PDF. Detect the fields with Codex or add fields manually. In **Review fields**,
+select a field to edit its label, type, or dropdown options. Drag a box on the
+PDF preview to move it, or drag its lower-right handle to resize it.
+Use **Add a table row** to create separate fields for its writable columns or
+leave the column headings blank to create one merged field. Segmented text
+shows a guide for each character box in the review preview.
+In **Enter answers**, save your values or generate a static filled PDF with
+answers drawn onto the original pages. Edit answers in the app and export
+again to revise the PDF.
+For a signature field, type your name in **Enter answers**. The app saves it
+with the other answers and prints it in the signature area as page content.
+
+Download the reviewed JSON to keep the field definitions, stable IDs, and saved
+answers. To resume later, upload the same original PDF and load that JSON.
+
 Upload a PDF to identify visible form fields with Qwen. The app renders page 1,
 including scanned pages, and lets you compare the detected fields with the source.
 Review the output for omissions, transcription errors, and incorrectly grouped options.

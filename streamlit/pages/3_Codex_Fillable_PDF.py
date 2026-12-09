@@ -6,6 +6,7 @@ import streamlit as st
 
 from codex_pdf import render_page
 from fillable_pdf import convert_to_fillable_pdf
+from token_usage import show_token_usage
 
 
 RESULT_KEY = "codex_fillable_pdf"
@@ -31,16 +32,25 @@ if st.button("Convert with Codex", type="primary"):
     result = None
     with st.spinner("Codex is locating entry areas on each page…", show_time=True):
         try:
-            output, field_counts = convert_to_fillable_pdf(source)
+            output, field_counts, usage_by_page = convert_to_fillable_pdf(source)
         except (OSError, RuntimeError, ValueError) as exc:
             st.error(f"Conversion failed. {exc}")
         else:
-            result = {"source_id": source_id, "pdf": output, "field_counts": field_counts}
+            result = {
+                "source_id": source_id,
+                "pdf": output,
+                "field_counts": field_counts,
+                "usage_by_page": usage_by_page,
+            }
             st.session_state[RESULT_KEY] = result
 
 if result:
     counts = result["field_counts"]
     st.success(f"Added {sum(counts)} fillable fields across {sum(count > 0 for count in counts)} pages.")
+    show_token_usage(
+        result.get("usage_by_page", []),
+        "Codex did not report token usage for this conversion.",
+    )
     st.download_button(
         "Download fillable PDF",
         result["pdf"],

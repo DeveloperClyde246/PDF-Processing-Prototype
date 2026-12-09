@@ -12,6 +12,8 @@ import ollama
 import pymupdf
 from pydantic import BaseModel, ConfigDict
 
+from form_layout_prompt import FORM_LAYOUT_GUIDANCE
+
 
 DEFAULT_MODEL = "qwen3.5:9b"
 
@@ -47,7 +49,9 @@ Use multiple_choice when multiple options may be selected. Use unknown when
 the field is visible but its type is unclear. Copy visible option captions in
 order. Use [] when there are no visible options, including standalone checkboxes.
 Include fillable cells and blank writing lines. Exclude headings, instructions,
-and decorative lines. Return {"fields": []} if the page has no form fields."""
+and decorative lines. Return {"fields": []} if the page has no form fields.
+
+""" + FORM_LAYOUT_GUIDANCE
 
 
 def render_page(page: pymupdf.Page, dpi: int = 180) -> bytes:
