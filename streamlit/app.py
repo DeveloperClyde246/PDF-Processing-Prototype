@@ -2,6 +2,9 @@ import streamlit as st
 
 
 navigation = st.navigation({
+    "Fillable PDF": [
+        st.Page("pages/3_Codex_Fillable_PDF.py", title="Codex Fillable PDF"),
+    ],
     "PDF Filling": [
         st.Page("pages/0_Qwen_Fill.py", title="Qwen PDF Fill", default=True),
         st.Page("pages/1_Gemini_PDF_Fill.py", title="Gemini PDF Fill"),
@@ -17,7 +20,6 @@ navigation = st.navigation({
         st.Page("pages/0_Qwen_Label_Extraction.py", title="Qwen Label Extraction"),
         st.Page("pages/1_Codex_Label_Extraction.py", title="Codex Label Extraction"),
         st.Page("pages/2_Grok_Label_Extraction.py", title="Grok Label Extraction"),
-        st.Page("pages/3_Codex_Fillable_PDF.py", title="Codex Fillable PDF"),
     ],
 })
 navigation.run()
